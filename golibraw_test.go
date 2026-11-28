@@ -229,3 +229,69 @@ func TestBuildImage16(t *testing.T) {
 		t.Error("expected error for short buffer")
 	}
 }
+
+func TestExportOverwrite(t *testing.T) {
+	path := rawSample(t)
+	dir, _ := filepath.Split(path)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	target := filepath.Join(out, info.Name()+".ppm")
+
+	// an existing file is kept by default...
+	if err := os.WriteFile(target, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Export(dir, info, out); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "old" {
+		t.Fatal("existing file replaced without WithOverwrite")
+	}
+
+	// ...and replaced with WithOverwrite
+	if err := Export(dir, info, out, WithOverwrite()); err != nil {
+		t.Fatalf("Export with WithOverwrite: %v", err)
+	}
+	if data, _ := os.ReadFile(target); !bytes.HasPrefix(data, []byte("P6")) {
+		t.Error("existing file not replaced with WithOverwrite")
+	}
+
+	// no temporary files are left behind
+	entries, err := os.ReadDir(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("expected only the output file, found %d entries", len(entries))
+	}
+}
+
+func TestExportEmbeddedJPEGOverwrite(t *testing.T) {
+	path := rawSample(t)
+	dir, _ := filepath.Split(path)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := t.TempDir()
+	target := filepath.Join(out, info.Name()+"_embedded.jpg")
+
+	if err := os.WriteFile(target, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportEmbeddedJPEG(dir, info, out); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(target); string(data) != "old" {
+		t.Fatal("existing file replaced without WithOverwrite")
+	}
+	if _, err := ExportEmbeddedJPEG(dir, info, out, WithOverwrite()); err != nil {
+		t.Fatalf("ExportEmbeddedJPEG with WithOverwrite: %v", err)
+	}
+	if data, _ := os.ReadFile(target); !bytes.HasPrefix(data, []byte{0xff, 0xd8}) {
+		t.Error("existing file not replaced with WithOverwrite")
+	}
+}

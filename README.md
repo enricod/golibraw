@@ -41,7 +41,11 @@ Supported inputs are images with 1 (grayscale) or 3 (RGB) colors. Other
 color counts return an error.
 
 `Export` and `ExportEmbeddedJPEG` do not export a file again if the output
-file already exists.
+file already exists. Pass `golibraw.WithOverwrite()` to replace it instead:
+
+```go
+err = golibraw.Export("/photos", info, "./out", golibraw.WithOverwrite())
+```
 
 ## Tests
 

@@ -79,17 +79,57 @@ func openRaw(path string) (*C.libraw_data_t, error) {
 	return p, nil
 }
 
+// ExportOption configures Export and ExportEmbeddedJPEG.
+type ExportOption func(*exportConfig)
+
+type exportConfig struct {
+	overwrite bool
+}
+
+// WithOverwrite makes Export and ExportEmbeddedJPEG replace an existing output
+// file instead of keeping it.
+func WithOverwrite() ExportOption {
+	return func(c *exportConfig) { c.overwrite = true }
+}
+
+func newExportConfig(opts []ExportOption) exportConfig {
+	var cfg exportConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	return cfg
+}
+
+// outputExists reports whether outfile exists and must be kept. It is always
+// false when overwriting is requested.
+func outputExists(outfile string, cfg exportConfig) (bool, error) {
+	if cfg.overwrite {
+		return false, nil
+	}
+	_, err := os.Stat(outfile)
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	return false, err
+}
+
 // ExportEmbeddedJPEG extracts the embedded JPEG from the RAW file and saves it
 // in exportPath, as <file>_embedded.jpg. If the file already exists it is not
-// extracted again and its path is returned.
-func ExportEmbeddedJPEG(inputPath string, inputfile os.FileInfo, exportPath string) (string, error) {
+// extracted again and its path is returned, unless WithOverwrite is given.
+func ExportEmbeddedJPEG(inputPath string, inputfile os.FileInfo, exportPath string, opts ...ExportOption) (string, error) {
+	cfg := newExportConfig(opts)
 	outfile := filepath.Join(exportPath, inputfile.Name()+"_embedded.jpg")
 	infile := filepath.Join(inputPath, inputfile.Name())
 
-	if _, err := os.Stat(outfile); err == nil {
-		return outfile, nil
-	} else if !os.IsNotExist(err) {
+	exists, err := outputExists(outfile, cfg)
+	if err != nil {
 		return "", err
+	}
+	if exists {
+		return outfile, nil
 	}
 
 	p, err := openRaw(infile)
@@ -102,12 +142,19 @@ func ExportEmbeddedJPEG(inputPath string, inputfile os.FileInfo, exportPath stri
 		return "", fmt.Errorf("%s: %w", infile, err)
 	}
 
-	coutfile := C.CString(outfile)
-	defer C.free(unsafe.Pointer(coutfile))
+	// write to a temporary name and rename on success, so no partial file
+	// is ever left under the final name
+	tmpfile := outfile + ".partial"
+	ctmp := C.CString(tmpfile)
+	defer C.free(unsafe.Pointer(ctmp))
 
-	if err := checkErr("thumb_writer", C.libraw_dcraw_thumb_writer(p, coutfile)); err != nil {
-		_ = os.Remove(outfile) // avoid partial files
+	if err := checkErr("thumb_writer", C.libraw_dcraw_thumb_writer(p, ctmp)); err != nil {
+		_ = os.Remove(tmpfile)
 		return "", fmt.Errorf("%s: %w", infile, err)
+	}
+	if err := os.Rename(tmpfile, outfile); err != nil {
+		_ = os.Remove(tmpfile)
+		return "", err
 	}
 	return outfile, nil
 }
@@ -302,15 +349,19 @@ func buildImage16(width, height, colors, bits int, data []byte) (*image.RGBA64, 
 }
 
 // Export saves the decoded image as a PPM file in exportPath, as <file>.ppm.
-// If the file already exists it is not exported again.
-func Export(inputPath string, inputfile os.FileInfo, exportPath string) error {
+// If the file already exists it is not exported again, unless WithOverwrite
+// is given.
+func Export(inputPath string, inputfile os.FileInfo, exportPath string, opts ...ExportOption) error {
+	cfg := newExportConfig(opts)
 	outfile := filepath.Join(exportPath, inputfile.Name()+".ppm")
 	infile := filepath.Join(inputPath, inputfile.Name())
 
-	if _, err := os.Stat(outfile); err == nil {
-		return nil
-	} else if !os.IsNotExist(err) {
+	exists, err := outputExists(outfile, cfg)
+	if err != nil {
 		return err
+	}
+	if exists {
+		return nil
 	}
 
 	p, err := openRaw(infile)
@@ -326,12 +377,18 @@ func Export(inputPath string, inputfile os.FileInfo, exportPath string) error {
 		return fmt.Errorf("%s: %w", infile, err)
 	}
 
-	coutfile := C.CString(outfile)
-	defer C.free(unsafe.Pointer(coutfile))
+	// write to a temporary name and rename on success
+	tmpfile := outfile + ".partial"
+	ctmp := C.CString(tmpfile)
+	defer C.free(unsafe.Pointer(ctmp))
 
-	if err := checkErr("ppm_writer", C.libraw_dcraw_ppm_tiff_writer(p, coutfile)); err != nil {
-		_ = os.Remove(outfile) // avoid partial files
+	if err := checkErr("ppm_writer", C.libraw_dcraw_ppm_tiff_writer(p, ctmp)); err != nil {
+		_ = os.Remove(tmpfile)
 		return fmt.Errorf("%s: %w", infile, err)
+	}
+	if err := os.Rename(tmpfile, outfile); err != nil {
+		_ = os.Remove(tmpfile)
+		return err
 	}
 	return nil
 }
