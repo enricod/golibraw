@@ -29,7 +29,17 @@ import (
 // local time zone of the machine, so it depends on the computer's time zone.
 // ShotDateTime is the shooting time as recorded by the camera, independent
 // of the time zone.
+//
+// ISO, ShutterSpeed, Aperture and FocalLength are 0 when the camera did not
+// record them. ShutterSpeed is in seconds, FocalLength in millimeters.
 type ImgMetadata struct {
+	Make          string
+	Model         string
+	Artist        string
+	ISO           float32
+	ShutterSpeed  float32
+	Aperture      float32
+	FocalLength   float32
 	ShotTimestamp int64
 	ShotDateTime  string
 }
@@ -129,24 +139,37 @@ func Raw2Image(infile string) (Result, error) {
 
 	width, height := int(mem.width), int(mem.height)
 	colors, bits := int(mem.colors), int(mem.bits)
-	data := C.GoBytes(unsafe.Pointer(&mem.data[0]), C.int(mem.data_size))
+	// vista diretta sulla memoria C: buildImage copia i pixel nell'immagine Go
+	// prima che clear_mem (differita) liberi il buffer
+	data := unsafe.Slice((*byte)(unsafe.Pointer(&mem.data[0])), int(mem.data_size))
 
 	img, err := buildImage(width, height, colors, bits, data)
 	if err != nil {
 		return Result{}, fmt.Errorf("%s: %w", infile, err)
 	}
 
-	other := C.libraw_get_imgother(p)
-	timestamp := int64(other.timestamp)
-	shotTime := time.Unix(timestamp, 0)
+	return Result{Image: img, Metadata: readMetadata(p)}, nil
+}
 
-	return Result{
-		Image: img,
-		Metadata: ImgMetadata{
-			ShotTimestamp: timestamp,
-			ShotDateTime:  shotTime.Format("2006-01-02T15:04:05"),
-		},
-	}, nil
+// readMetadata legge i metadati di scatto dal processore LibRaw.
+func readMetadata(p *C.libraw_data_t) ImgMetadata {
+	var md ImgMetadata
+
+	if ip := C.libraw_get_iparams(p); ip != nil {
+		md.Make = C.GoString(&ip.make[0])
+		md.Model = C.GoString(&ip.model[0])
+	}
+
+	if other := C.libraw_get_imgother(p); other != nil {
+		md.Artist = C.GoString(&other.artist[0])
+		md.ISO = float32(other.iso_speed)
+		md.ShutterSpeed = float32(other.shutter)
+		md.Aperture = float32(other.aperture)
+		md.FocalLength = float32(other.focal_len)
+		md.ShotTimestamp = int64(other.timestamp)
+		md.ShotDateTime = time.Unix(md.ShotTimestamp, 0).Format("2006-01-02T15:04:05")
+	}
+	return md
 }
 
 // buildImage builds an RGBA image from the pixels produced by LibRaw.

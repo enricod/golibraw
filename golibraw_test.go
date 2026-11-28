@@ -32,8 +32,15 @@ func TestRaw2Image(t *testing.T) {
 	if b.Dx() <= 0 || b.Dy() <= 0 {
 		t.Fatalf("dimensioni non valide: %v", b)
 	}
-	if res.Metadata.ShotDateTime == "" || res.Metadata.ShotTimestamp == 0 {
-		t.Errorf("missing shooting metadata: %+v", res.Metadata)
+	md := res.Metadata
+	if md.ShotDateTime == "" || md.ShotTimestamp == 0 {
+		t.Errorf("missing shooting time: %+v", md)
+	}
+	if md.Make == "" || md.Model == "" {
+		t.Errorf("missing camera make/model: %+v", md)
+	}
+	if md.ISO <= 0 || md.ShutterSpeed <= 0 || md.Aperture <= 0 || md.FocalLength <= 0 {
+		t.Errorf("missing exposure data: %+v", md)
 	}
 }
 
