@@ -2,6 +2,8 @@ package golibraw
 
 import (
 	"bytes"
+	"encoding/binary"
+	"image/color"
 	"os"
 	"path/filepath"
 	"testing"
@@ -146,5 +148,84 @@ func TestBuildImage(t *testing.T) {
 	}
 	if _, err := buildImage(2, 1, 2, 8, make([]byte, 4)); err == nil {
 		t.Error("atteso errore per 4 colori")
+	}
+}
+
+func TestRaw2Image16(t *testing.T) {
+	path := rawSample(t)
+
+	res8, err := Raw2Image(path)
+	if err != nil {
+		t.Fatalf("Raw2Image: %v", err)
+	}
+	res16, err := Raw2Image16(path)
+	if err != nil {
+		t.Fatalf("Raw2Image16: %v", err)
+	}
+	if res16.Image.Bounds() != res8.Image.Bounds() {
+		t.Fatalf("bounds differ: 8 bit %v, 16 bit %v", res8.Image.Bounds(), res16.Image.Bounds())
+	}
+	if res16.Metadata != res8.Metadata {
+		t.Errorf("metadata differ: %+v vs %+v", res8.Metadata, res16.Metadata)
+	}
+
+	// the same picture at 16 bits, scaled down to 8, must match the 8-bit output
+	var maxDiff, sumDiff, n int
+	b := res8.Image.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c8 := res8.Image.RGBAAt(x, y)
+			c16 := res16.Image.RGBA64At(x, y)
+			for _, d := range []int{
+				int(c16.R>>8) - int(c8.R),
+				int(c16.G>>8) - int(c8.G),
+				int(c16.B>>8) - int(c8.B),
+			} {
+				if d < 0 {
+					d = -d
+				}
+				if d > maxDiff {
+					maxDiff = d
+				}
+				sumDiff += d
+				n++
+			}
+			if c16.A != 0xffff {
+				t.Fatalf("alpha at (%d,%d) is %d, want 65535", x, y, c16.A)
+			}
+		}
+	}
+	t.Logf("max diff %d, mean diff %.3f", maxDiff, float64(sumDiff)/float64(n))
+	if maxDiff > 2 {
+		t.Errorf("16-bit output does not match 8-bit output: max diff %d", maxDiff)
+	}
+}
+
+func TestBuildImage16(t *testing.T) {
+	// two RGB pixels, samples in host byte order as LibRaw writes them
+	data := make([]byte, 12)
+	for i := 0; i < 6; i++ {
+		binary.NativeEndian.PutUint16(data[2*i:], uint16(0x1000*(i+1)+i))
+	}
+	img, err := buildImage16(2, 1, 3, 16, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := img.RGBA64At(1, 0)
+	want := color.RGBA64{
+		R: binary.NativeEndian.Uint16(data[6:]),
+		G: binary.NativeEndian.Uint16(data[8:]),
+		B: binary.NativeEndian.Uint16(data[10:]),
+		A: 0xffff,
+	}
+	if got != want {
+		t.Errorf("wrong pixel: got %v, want %v", got, want)
+	}
+
+	if _, err := buildImage16(2, 1, 3, 8, make([]byte, 12)); err == nil {
+		t.Error("expected error for 8 bits")
+	}
+	if _, err := buildImage16(2, 2, 3, 16, make([]byte, 12)); err == nil {
+		t.Error("expected error for short buffer")
 	}
 }

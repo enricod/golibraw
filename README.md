@@ -34,6 +34,11 @@ path, err := golibraw.ExportEmbeddedJPEG("/photos", info, "./out")
 
 `Raw2Image` returns a `golibraw.Result` with the 8-bit RGBA image
 (`Result.Image`) and the shooting metadata (`Result.Metadata`).
+`Raw2Image16` does the same at 16 bits per channel, returning a
+`golibraw.Result16` with a `*image.RGBA64`.
+
+Supported inputs are images with 1 (grayscale) or 3 (RGB) colors. Other
+color counts return an error.
 
 `Export` and `ExportEmbeddedJPEG` do not export a file again if the output
 file already exists.
