@@ -1,18 +1,26 @@
+// Package golibraw è un semplice wrapper Go per la libreria LibRaw
+// (https://www.libraw.org/), che permette di leggere i file RAW delle
+// fotocamere, esportarli come PPM o estrarne il JPEG incorporato.
+//
+// Requisiti: libraw installata con il file pkg-config (libraw.pc)
+// e un compilatore C (cgo).
 package golibraw
 
-// #cgo LDFLAGS: -lraw
-// #include "libraw/libraw.h"
+/*
+#cgo pkg-config: libraw
+#include <stdlib.h>
+#include <libraw/libraw.h>
+*/
 import "C"
+
 import (
-	"bytes"
+	"errors"
 	"fmt"
 	"image"
-	"log"
 	"os"
+	"path/filepath"
 	"time"
 	"unsafe"
-
-	"github.com/lmittmann/ppm"
 )
 
 // ImgMetadata contiene alcuni dati relativi all'immagine letti da libraw
@@ -21,187 +29,186 @@ type ImgMetadata struct {
 	ScattoDataOra   string
 }
 
-type rawImg struct {
-	Height   int
-	Width    int
-	Bits     uint
-	DataSize int
-	Data     []byte
+// Result è il risultato della decodifica di un file RAW
+type Result struct {
+	Image    *image.RGBA // immagine a 8 bit per canale
+	Metadata ImgMetadata
 }
 
-func (r rawImg) fullBytes() []byte {
-	header := fmt.Sprintf("P6\n%d %d\n%d\n", r.Width, r.Height, (1<<r.Bits)-1)
-	return append([]byte(header), r.Data...)
-}
-
-func handleError(msg string, err int) {
-	if err != 0 {
-		fmt.Printf("ERROR libraw  %v\n", C.libraw_strerror(C.int(err)))
+// checkErr converte un codice di errore di LibRaw in un error Go.
+// Restituisce nil se il codice è 0.
+func checkErr(op string, code C.int) error {
+	if code == 0 {
+		return nil
 	}
+	return fmt.Errorf("libraw %s: %s", op, C.GoString(C.libraw_strerror(code)))
 }
 
-func lrInit() *C.libraw_data_t {
-	librawProcessor := C.libraw_init(0)
-	return librawProcessor
+// openRaw inizializza LibRaw e apre il file indicato.
+// In caso di errore il processore viene già chiuso e liberato.
+// Il chiamante deve chiamare C.libraw_close sul processore restituito.
+func openRaw(path string) (*C.libraw_data_t, error) {
+	p := C.libraw_init(0)
+	if p == nil {
+		return nil, errors.New("libraw: inizializzazione fallita")
+	}
+
+	cpath := C.CString(path)
+	defer C.free(unsafe.Pointer(cpath))
+
+	if err := checkErr("open_file", C.libraw_open_file(p, cpath)); err != nil {
+		C.libraw_close(p)
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return p, nil
 }
 
-// ExportEmbeddedJPEG immagine JPEG salvata in file RAW
+// ExportEmbeddedJPEG estrae il JPEG incorporato nel file RAW e lo salva in
+// exportPath, con il nome <file>_embedded.jpg. Se il file esiste già non viene
+// riestratto e viene restituito il suo percorso.
 func ExportEmbeddedJPEG(inputPath string, inputfile os.FileInfo, exportPath string) (string, error) {
+	outfile := filepath.Join(exportPath, inputfile.Name()+"_embedded.jpg")
+	infile := filepath.Join(inputPath, inputfile.Name())
 
-	outfile := exportPath + "/" + inputfile.Name() + "_embedded.jpg"
-	infile := inputPath + "/" + inputfile.Name()
+	if _, err := os.Stat(outfile); err == nil {
+		return outfile, nil
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
 
-	if _, err := os.Stat(outfile); os.IsNotExist(err) {
-		librawProcessor := lrInit()
-		C.libraw_open_file(librawProcessor, C.CString(infile))
+	p, err := openRaw(infile)
+	if err != nil {
+		return "", err
+	}
+	defer C.libraw_close(p)
 
-		ret := C.libraw_unpack_thumb(librawProcessor)
-		handleError("unpack thumb", int(ret))
+	if err := checkErr("unpack_thumb", C.libraw_unpack_thumb(p)); err != nil {
+		return "", fmt.Errorf("%s: %w", infile, err)
+	}
 
-		//ret = C.libraw_dcraw_process(iprc)
-		//handleError("process", int(ret))
-		//iprc.params.output_tiff = 1
-		//outfile := exportPath + "/" + inputfile.Name() + ".tiff"
+	coutfile := C.CString(outfile)
+	defer C.free(unsafe.Pointer(coutfile))
 
-		//fmt.Printf("exporting %s  ->  %s \n", inputfile.Name(), outfile)
-		ret = C.libraw_dcraw_thumb_writer(librawProcessor, C.CString(outfile))
-
-		handleError("save thumb", int(ret))
-
-		C.libraw_recycle(librawProcessor)
-		// lrClose(librawProcessor)
+	if err := checkErr("thumb_writer", C.libraw_dcraw_thumb_writer(p, coutfile)); err != nil {
+		_ = os.Remove(outfile) // evita file parziali
+		return "", fmt.Errorf("%s: %w", infile, err)
 	}
 	return outfile, nil
 }
 
-// Raw2Image creates a Image from raw file
-func Raw2Image(infile string) (image.Image, ImgMetadata, error) {
-	t0 := time.Now()
+// Raw2Image decodifica il file RAW e restituisce l'immagine RGBA a 8 bit
+// e i metadati di scatto. I sensori monocromatici vengono convertiti in RGBA.
+func Raw2Image(infile string) (Result, error) {
+	p, err := openRaw(infile)
+	if err != nil {
+		return Result{}, err
+	}
+	defer C.libraw_close(p)
 
-	librawProcessor := lrInit()
-
-	C.libraw_open_file(librawProcessor, C.CString(infile))
-
-	ret := C.libraw_unpack(librawProcessor)
-	handleError("unpack", int(ret))
-
-	ret = C.libraw_dcraw_process(librawProcessor)
-	handleError("dcraw processing", int(ret))
-
-	var makeImageErr C.int
-
-	//typedef struct
-	//{
-	//  enum LibRaw_image_formats type;
-	//  ushort height, width, colors, bits;
-	//  unsigned int data_size;
-	//  unsigned char data[1];
-	//} libraw_processed_image_t;
-	//
-	myImage := C.libraw_dcraw_make_mem_image(librawProcessor, &makeImageErr)
-	handleError("dcraw processing", int(makeImageErr))
-
-	dataBytes := make([]uint8, int(myImage.data_size))
-
-	// in C sta usando un flexible array ... non so come accedervi in golang, così però sembra funzionare
-	start := unsafe.Pointer(&myImage.data)
-	size := unsafe.Sizeof(uint8(0))
-	for i := 0; i < int(myImage.data_size); i++ {
-		item := *(*uint8)(unsafe.Pointer(uintptr(start) + size*uintptr(i)))
-		dataBytes[i] = item
-		// fmt.Printf("%d => %d \n", i, item)
+	if err := checkErr("unpack", C.libraw_unpack(p)); err != nil {
+		return Result{}, fmt.Errorf("%s: %w", infile, err)
+	}
+	if err := checkErr("dcraw_process", C.libraw_dcraw_process(p)); err != nil {
+		return Result{}, fmt.Errorf("%s: %w", infile, err)
 	}
 
-	rawImage := rawImg{
-		Height:   int(myImage.height),
-		Width:    int(myImage.width),
-		DataSize: int(myImage.data_size),
-		Bits:     uint(myImage.bits),
-		Data:     dataBytes,
+	var errc C.int
+	mem := C.libraw_dcraw_make_mem_image(p, &errc)
+	if err := checkErr("make_mem_image", errc); err != nil {
+		return Result{}, fmt.Errorf("%s: %w", infile, err)
 	}
-	/*
-		outfilename := fmt.Sprintf(".rawtool/%s.ppm", inputfile.Name())
-		f, err := os.Create(outfilename)
-		if err != nil {
-			fmt.Println(err)
-			return nil, fmt.Errorf("errore in creazione file out")
-		}
+	if mem == nil {
+		return Result{}, fmt.Errorf("%s: libraw make_mem_image non ha prodotto un'immagine", infile)
+	}
+	defer C.libraw_dcraw_clear_mem(mem)
 
-		n2, err := f.Write(rawImage.fullBytes())
-		if err != nil {
-			fmt.Println(err)
-			f.Close()
-			return nil, fmt.Errorf("errore in scrittura file out")
-		}
-		fmt.Println(n2, "bytes written successfully")
-		err = f.Close()
-	*/
+	width, height := int(mem.width), int(mem.height)
+	colors, bits := int(mem.colors), int(mem.bits)
+	data := C.GoBytes(unsafe.Pointer(&mem.data[0]), C.int(mem.data_size))
 
-	//iparam := C.libraw_get_iparams(librawProcessor)
-	//log.Printf(" iparam  = %v", iparam)
-	//lensinfo := C.libraw_get_lensinfo(librawProcessor)
-	//log.Printf(" lensinfo  = %v", lensinfo)
-	other := C.libraw_get_imgother(librawProcessor)
-	//log.Printf(" OTHER = %v", other.timestamp)
+	img, err := buildImage(width, height, colors, bits, data)
+	if err != nil {
+		return Result{}, fmt.Errorf("%s: %w", infile, err)
+	}
 
-	// data di scatto (timestamp)
+	other := C.libraw_get_imgother(p)
 	timestamp := int64(other.timestamp)
 	dataScatto := time.Unix(timestamp, 0)
 
-	C.libraw_dcraw_clear_mem(myImage)
-	C.libraw_recycle(librawProcessor)
-
-	log.Printf("    raw decoding required %v", time.Since(t0))
-	fullbytes := rawImage.fullBytes()
-	result, err := ppm.Decode(bytes.NewReader(fullbytes))
-
-	return result,
-		ImgMetadata{ScattoTimestamp: timestamp,
-			ScattoDataOra: dataScatto.Format("2006-01-02T15:04:05")}, err
-	//outfile := "./" + inputfile.Name() + ".ppm"
-	//fmt.Printf("exporting %s  ->  %s \n", inputfile.Name(), outfile)
-	//ret = C.libraw_dcraw_ppm_tiff_writer(iprc, C.CString(outfile))
-
-	//handleError("save ppm", int(ret))
-
-	//}
-
-	// return nil, nil
+	return Result{
+		Image: img,
+		Metadata: ImgMetadata{
+			ScattoTimestamp: timestamp,
+			ScattoDataOra:   dataScatto.Format("2006-01-02T15:04:05"),
+		},
+	}, nil
 }
 
+// buildImage costruisce un'immagine RGBA dai pixel prodotti da LibRaw.
+// Vengono supportati solo 8 bit per canale, con 1 (scala di grigi) o 3 (RGB) colori.
+func buildImage(width, height, colors, bits int, data []byte) (*image.RGBA, error) {
+	if width <= 0 || height <= 0 {
+		return nil, fmt.Errorf("dimensioni immagine non valide: %dx%d", width, height)
+	}
+	if bits != 8 {
+		return nil, fmt.Errorf("profondità non supportata: %d bit per canale", bits)
+	}
+	if colors != 1 && colors != 3 {
+		return nil, fmt.Errorf("numero di colori non supportato: %d", colors)
+	}
+	n := width * height
+	if len(data) < n*colors {
+		return nil, fmt.Errorf("buffer immagine troppo corto: %d byte, attesi %d", len(data), n*colors)
+	}
+
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for i := 0; i < n; i++ {
+		if colors == 3 {
+			img.Pix[4*i+0] = data[3*i+0]
+			img.Pix[4*i+1] = data[3*i+1]
+			img.Pix[4*i+2] = data[3*i+2]
+		} else { // monocromatico: stesso valore su R, G e B
+			g := data[i]
+			img.Pix[4*i+0] = g
+			img.Pix[4*i+1] = g
+			img.Pix[4*i+2] = g
+		}
+		img.Pix[4*i+3] = 0xff
+	}
+	return img, nil
+}
+
+// Export salva l'immagine decodificata come file PPM in exportPath,
+// con il nome <file>.ppm. Se il file esiste già non viene riesportato.
 func Export(inputPath string, inputfile os.FileInfo, exportPath string) error {
+	outfile := filepath.Join(exportPath, inputfile.Name()+".ppm")
+	infile := filepath.Join(inputPath, inputfile.Name())
 
-	// FIXME controllare che file input esiste
+	if _, err := os.Stat(outfile); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 
-	// lanciare errore se file input non esiste
+	p, err := openRaw(infile)
+	if err != nil {
+		return err
+	}
+	defer C.libraw_close(p)
 
-	outfile := exportPath + "/" + inputfile.Name() + ".ppm"
-	infile := inputPath + "/" + inputfile.Name()
+	if err := checkErr("unpack", C.libraw_unpack(p)); err != nil {
+		return fmt.Errorf("%s: %w", infile, err)
+	}
+	if err := checkErr("dcraw_process", C.libraw_dcraw_process(p)); err != nil {
+		return fmt.Errorf("%s: %w", infile, err)
+	}
 
-	if _, err := os.Stat(outfile); os.IsNotExist(err) {
-		librawProcessor := lrInit()
-		C.libraw_open_file(librawProcessor, C.CString(infile))
+	coutfile := C.CString(outfile)
+	defer C.free(unsafe.Pointer(coutfile))
 
-		ret := C.libraw_unpack(librawProcessor)
-		handleError("unpack", int(ret))
-
-		ret = C.libraw_dcraw_process(librawProcessor)
-
-		handleError("dcraw processing", int(ret))
-		//iprc.params.output_tiff = 1
-		//outfile := exportPath + "/" + inputfile.Name() + ".tiff"
-
-		fmt.Printf("exporting %s  ->  %s \n", inputfile.Name(), outfile)
-		ret = C.libraw_dcraw_ppm_tiff_writer(librawProcessor, C.CString(outfile))
-
-		handleError("save ppm", int(ret))
-
-		C.libraw_recycle(librawProcessor)
-		//lrClose(librawProcessor)
+	if err := checkErr("ppm_writer", C.libraw_dcraw_ppm_tiff_writer(p, coutfile)); err != nil {
+		_ = os.Remove(outfile) // evita file parziali
+		return fmt.Errorf("%s: %w", infile, err)
 	}
 	return nil
-}
-
-func lrClose(iprc *C.libraw_data_t) {
-	C.libraw_close(iprc)
 }
