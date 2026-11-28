@@ -1,9 +1,9 @@
-// Package golibraw è un semplice wrapper Go per la libreria LibRaw
-// (https://www.libraw.org/), che permette di leggere i file RAW delle
-// fotocamere, esportarli come PPM o estrarne il JPEG incorporato.
+// Package golibraw is a simple Go wrapper for the LibRaw library
+// (https://www.libraw.org/). It reads camera RAW files, exports them as PPM
+// or extracts the embedded JPEG.
 //
-// Requisiti: libraw installata con il file pkg-config (libraw.pc)
-// e un compilatore C (cgo).
+// Requirements: libraw installed with its pkg-config file (libraw.pc)
+// and a C compiler (cgo).
 package golibraw
 
 /*
@@ -23,20 +23,25 @@ import (
 	"unsafe"
 )
 
-// ImgMetadata contiene alcuni dati relativi all'immagine letti da libraw
+// ImgMetadata contains some image data read by LibRaw.
+//
+// ShotTimestamp is computed by LibRaw by interpreting the EXIF time in the
+// local time zone of the machine, so it depends on the computer's time zone.
+// ShotDateTime is the shooting time as recorded by the camera, independent
+// of the time zone.
 type ImgMetadata struct {
-	ScattoTimestamp int64
-	ScattoDataOra   string
+	ShotTimestamp int64
+	ShotDateTime  string
 }
 
-// Result è il risultato della decodifica di un file RAW
+// Result is the result of decoding a RAW file
 type Result struct {
-	Image    *image.RGBA // immagine a 8 bit per canale
+	Image    *image.RGBA // 8 bits per channel image
 	Metadata ImgMetadata
 }
 
-// checkErr converte un codice di errore di LibRaw in un error Go.
-// Restituisce nil se il codice è 0.
+// checkErr converts a LibRaw error code into a Go error.
+// Returns nil if the code is 0.
 func checkErr(op string, code C.int) error {
 	if code == 0 {
 		return nil
@@ -44,13 +49,13 @@ func checkErr(op string, code C.int) error {
 	return fmt.Errorf("libraw %s: %s", op, C.GoString(C.libraw_strerror(code)))
 }
 
-// openRaw inizializza LibRaw e apre il file indicato.
-// In caso di errore il processore viene già chiuso e liberato.
-// Il chiamante deve chiamare C.libraw_close sul processore restituito.
+// openRaw initializes LibRaw and opens the given file.
+// On error the processor is already closed and freed.
+// The caller must call C.libraw_close on the returned processor.
 func openRaw(path string) (*C.libraw_data_t, error) {
 	p := C.libraw_init(0)
 	if p == nil {
-		return nil, errors.New("libraw: inizializzazione fallita")
+		return nil, errors.New("libraw: initialization failed")
 	}
 
 	cpath := C.CString(path)
@@ -63,9 +68,9 @@ func openRaw(path string) (*C.libraw_data_t, error) {
 	return p, nil
 }
 
-// ExportEmbeddedJPEG estrae il JPEG incorporato nel file RAW e lo salva in
-// exportPath, con il nome <file>_embedded.jpg. Se il file esiste già non viene
-// riestratto e viene restituito il suo percorso.
+// ExportEmbeddedJPEG extracts the embedded JPEG from the RAW file and saves it
+// in exportPath, as <file>_embedded.jpg. If the file already exists it is not
+// extracted again and its path is returned.
 func ExportEmbeddedJPEG(inputPath string, inputfile os.FileInfo, exportPath string) (string, error) {
 	outfile := filepath.Join(exportPath, inputfile.Name()+"_embedded.jpg")
 	infile := filepath.Join(inputPath, inputfile.Name())
@@ -90,14 +95,14 @@ func ExportEmbeddedJPEG(inputPath string, inputfile os.FileInfo, exportPath stri
 	defer C.free(unsafe.Pointer(coutfile))
 
 	if err := checkErr("thumb_writer", C.libraw_dcraw_thumb_writer(p, coutfile)); err != nil {
-		_ = os.Remove(outfile) // evita file parziali
+		_ = os.Remove(outfile) // avoid partial files
 		return "", fmt.Errorf("%s: %w", infile, err)
 	}
 	return outfile, nil
 }
 
-// Raw2Image decodifica il file RAW e restituisce l'immagine RGBA a 8 bit
-// e i metadati di scatto. I sensori monocromatici vengono convertiti in RGBA.
+// Raw2Image decodes the RAW file and returns the 8-bit RGBA image and the
+// shooting metadata. Monochrome sensors are converted to RGBA.
 func Raw2Image(infile string) (Result, error) {
 	p, err := openRaw(infile)
 	if err != nil {
@@ -118,7 +123,7 @@ func Raw2Image(infile string) (Result, error) {
 		return Result{}, fmt.Errorf("%s: %w", infile, err)
 	}
 	if mem == nil {
-		return Result{}, fmt.Errorf("%s: libraw make_mem_image non ha prodotto un'immagine", infile)
+		return Result{}, fmt.Errorf("%s: libraw make_mem_image did not produce an image", infile)
 	}
 	defer C.libraw_dcraw_clear_mem(mem)
 
@@ -133,32 +138,32 @@ func Raw2Image(infile string) (Result, error) {
 
 	other := C.libraw_get_imgother(p)
 	timestamp := int64(other.timestamp)
-	dataScatto := time.Unix(timestamp, 0)
+	shotTime := time.Unix(timestamp, 0)
 
 	return Result{
 		Image: img,
 		Metadata: ImgMetadata{
-			ScattoTimestamp: timestamp,
-			ScattoDataOra:   dataScatto.Format("2006-01-02T15:04:05"),
+			ShotTimestamp: timestamp,
+			ShotDateTime:  shotTime.Format("2006-01-02T15:04:05"),
 		},
 	}, nil
 }
 
-// buildImage costruisce un'immagine RGBA dai pixel prodotti da LibRaw.
-// Vengono supportati solo 8 bit per canale, con 1 (scala di grigi) o 3 (RGB) colori.
+// buildImage builds an RGBA image from the pixels produced by LibRaw.
+// Only 8 bits per channel are supported, with 1 (grayscale) or 3 (RGB) colors.
 func buildImage(width, height, colors, bits int, data []byte) (*image.RGBA, error) {
 	if width <= 0 || height <= 0 {
-		return nil, fmt.Errorf("dimensioni immagine non valide: %dx%d", width, height)
+		return nil, fmt.Errorf("invalid image size: %dx%d", width, height)
 	}
 	if bits != 8 {
-		return nil, fmt.Errorf("profondità non supportata: %d bit per canale", bits)
+		return nil, fmt.Errorf("unsupported bit depth: %d bits per channel", bits)
 	}
 	if colors != 1 && colors != 3 {
-		return nil, fmt.Errorf("numero di colori non supportato: %d", colors)
+		return nil, fmt.Errorf("unsupported number of colors: %d", colors)
 	}
 	n := width * height
 	if len(data) < n*colors {
-		return nil, fmt.Errorf("buffer immagine troppo corto: %d byte, attesi %d", len(data), n*colors)
+		return nil, fmt.Errorf("image buffer too short: %d bytes, expected %d", len(data), n*colors)
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
@@ -167,7 +172,7 @@ func buildImage(width, height, colors, bits int, data []byte) (*image.RGBA, erro
 			img.Pix[4*i+0] = data[3*i+0]
 			img.Pix[4*i+1] = data[3*i+1]
 			img.Pix[4*i+2] = data[3*i+2]
-		} else { // monocromatico: stesso valore su R, G e B
+		} else { // monochrome: same value for R, G and B
 			g := data[i]
 			img.Pix[4*i+0] = g
 			img.Pix[4*i+1] = g
@@ -178,8 +183,8 @@ func buildImage(width, height, colors, bits int, data []byte) (*image.RGBA, erro
 	return img, nil
 }
 
-// Export salva l'immagine decodificata come file PPM in exportPath,
-// con il nome <file>.ppm. Se il file esiste già non viene riesportato.
+// Export saves the decoded image as a PPM file in exportPath, as <file>.ppm.
+// If the file already exists it is not exported again.
 func Export(inputPath string, inputfile os.FileInfo, exportPath string) error {
 	outfile := filepath.Join(exportPath, inputfile.Name()+".ppm")
 	infile := filepath.Join(inputPath, inputfile.Name())
@@ -207,7 +212,7 @@ func Export(inputPath string, inputfile os.FileInfo, exportPath string) error {
 	defer C.free(unsafe.Pointer(coutfile))
 
 	if err := checkErr("ppm_writer", C.libraw_dcraw_ppm_tiff_writer(p, coutfile)); err != nil {
-		_ = os.Remove(outfile) // evita file parziali
+		_ = os.Remove(outfile) // avoid partial files
 		return fmt.Errorf("%s: %w", infile, err)
 	}
 	return nil

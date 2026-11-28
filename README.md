@@ -1,52 +1,52 @@
 # golibraw
 
-Semplice wrapper Go per [LibRaw](https://www.libraw.org/), per leggere i file RAW
-delle fotocamere, esportarli come PPM o estrarne il JPEG incorporato.
+Simple Go wrapper for [LibRaw](https://www.libraw.org/), to read camera RAW
+files, export them as PPM or extract the embedded JPEG.
 
-## Requisiti
+## Requirements
 
-- Go 1.22 o successivo (cgo abilitato)
-- LibRaw installata con il file `libraw.pc` per pkg-config
-  (es. `apt install libraw-dev` su Debian/Ubuntu, `brew install libraw` su macOS)
+- Go 1.22 or later (cgo enabled)
+- LibRaw installed with its `libraw.pc` file for pkg-config
+  (e.g. `apt install libraw-dev` on Debian/Ubuntu, `brew install libraw` on macOS)
 
-## Installazione
+## Installation
 
 ```sh
 go get github.com/enricod/golibraw
 ```
 
-## Uso
+## Usage
 
 ```go
-res, err := golibraw.Raw2Image("/foto/IMG_0001.CR2")
+res, err := golibraw.Raw2Image("/photos/IMG_0001.CR2")
 if err != nil {
     log.Fatal(err)
 }
-fmt.Println(res.Image.Bounds(), res.Metadata.ScattoDataOra)
+fmt.Println(res.Image.Bounds(), res.Metadata.ShotDateTime)
 
-// esporta come PPM in ./out/IMG_0001.CR2.ppm
-info, _ := os.Stat("/foto/IMG_0001.CR2")
-err = golibraw.Export("/foto", info, "./out")
+// export as PPM to ./out/IMG_0001.CR2.ppm
+info, _ := os.Stat("/photos/IMG_0001.CR2")
+err = golibraw.Export("/photos", info, "./out")
 
-// estrae il JPEG incorporato in ./out/IMG_0001.CR2_embedded.jpg
-path, err := golibraw.ExportEmbeddedJPEG("/foto", info, "./out")
+// extract the embedded JPEG to ./out/IMG_0001.CR2_embedded.jpg
+path, err := golibraw.ExportEmbeddedJPEG("/photos", info, "./out")
 ```
 
-`Raw2Image` restituisce un `golibraw.Result` con l'immagine RGBA a 8 bit
-(`Result.Image`) e i metadati di scatto (`Result.Metadata`).
+`Raw2Image` returns a `golibraw.Result` with the 8-bit RGBA image
+(`Result.Image`) and the shooting metadata (`Result.Metadata`).
 
-Le funzioni `Export` ed `ExportEmbeddedJPEG` non riesportano un file se il file
-di output esiste già.
+`Export` and `ExportEmbeddedJPEG` do not export a file again if the output
+file already exists.
 
-## Test
+## Tests
 
-I test richiedono un file RAW di prova, indicato con la variabile d'ambiente
-`GOLIBRAW_TEST_RAW`. Senza di essa i test che usano un file reale vengono saltati.
+The tests need a sample RAW file, given with the `GOLIBRAW_TEST_RAW`
+environment variable. Without it, the tests that use a real file are skipped.
 
 ```sh
-GOLIBRAW_TEST_RAW=/percorso/foto.cr2 go test ./...
+GOLIBRAW_TEST_RAW=/path/to/photo.cr2 go test ./...
 ```
 
-## Licenza
+## License
 
-Vedi [LICENSE](LICENSE).
+See [LICENSE](LICENSE).

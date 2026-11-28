@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// rawSample restituisce il percorso di un file RAW di prova, letto dalla
-// variabile d'ambiente GOLIBRAW_TEST_RAW. Se non è impostata il test viene saltato.
+// rawSample returns the path of a test RAW file, read from the
+// GOLIBRAW_TEST_RAW environment variable. If it is not set the test is skipped.
 func rawSample(t *testing.T) string {
 	t.Helper()
 	path := os.Getenv("GOLIBRAW_TEST_RAW")
@@ -32,8 +32,8 @@ func TestRaw2Image(t *testing.T) {
 	if b.Dx() <= 0 || b.Dy() <= 0 {
 		t.Fatalf("dimensioni non valide: %v", b)
 	}
-	if res.Metadata.ScattoDataOra == "" || res.Metadata.ScattoTimestamp == 0 {
-		t.Errorf("metadati di scatto mancanti: %+v", res.Metadata)
+	if res.Metadata.ShotDateTime == "" || res.Metadata.ShotTimestamp == 0 {
+		t.Errorf("missing shooting metadata: %+v", res.Metadata)
 	}
 }
 
@@ -64,19 +64,25 @@ func TestExport(t *testing.T) {
 		t.Fatalf("file PPM non creato: %v", err)
 	}
 	if !bytes.HasPrefix(data, []byte("P6")) {
-		t.Errorf("il file esportato non è un PPM valido")
+		t.Errorf("the exported file is not a valid PPM")
 	}
 
-	// seconda chiamata: il file esiste già e non deve dare errori
+	// second call: the file already exists and must not return errors
 	if err := Export(dir, info, out); err != nil {
-		t.Errorf("seconda Export: %v", err)
+		t.Errorf("second Export: %v", err)
 	}
 }
 
 func TestExportMissingFile(t *testing.T) {
 	dir := t.TempDir()
 	out := t.TempDir()
-	info, err := os.Stat(os.Args[0]) // un FileInfo qualsiasi: il file non esiste in dir
+	// FileInfo of a file that does not exist in dir: Export must fail
+	// without creating the output file
+	fake := filepath.Join(t.TempDir(), "non_esiste.cr2")
+	if err := os.WriteFile(fake, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(fake)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +112,7 @@ func TestExportEmbeddedJPEG(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.HasPrefix(data, []byte{0xff, 0xd8}) {
-		t.Errorf("il file estratto non è un JPEG")
+		t.Errorf("the extracted file is not a JPEG")
 	}
 }
 
@@ -116,14 +122,14 @@ func TestBuildImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := img.RGBAAt(1, 0); got.R != 4 || got.G != 5 || got.B != 6 || got.A != 0xff {
-		t.Errorf("pixel errato: %v", got)
+		t.Errorf("wrong pixel: %v", got)
 	}
 	gray, err := buildImage(2, 1, 1, 8, []byte{7, 9})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := gray.RGBAAt(1, 0); got.R != 9 || got.G != 9 || got.B != 9 || got.A != 0xff {
-		t.Errorf("pixel monocromatico errato: %v", got)
+		t.Errorf("wrong monochrome pixel: %v", got)
 	}
 	if _, err := buildImage(2, 1, 3, 16, make([]byte, 12)); err == nil {
 		t.Error("atteso errore per 16 bit")
